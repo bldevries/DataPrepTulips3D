@@ -97,3 +97,25 @@ particle_pool_filename = "dir_structure_particle_pool_filename"
 
 is_binary = "is_binary"
 binary_nr = "binary_nr"
+
+# Which star (if any) of this binary is a MESA point-mass companion (no
+# real stellar model of its own - no LOGS/history/profile data at all for
+# it), read from MESA's own "point_mass_index" history column: 0 = neither
+# star is a point mass (the normal case for every full-binary run in this
+# project so far), 1 or 2 = that star is the point mass. Deliberately a
+# run-wide SCALAR (read once, not baked as a per-frame data_t array) -
+# point_mass_index is constant for the whole run in every real case seen
+# so far, and baking it as a per-frame array would hit the exact same
+# divide-by-zero-into-NaN-texture bug documented elsewhere in this
+# project for any other always-constant-zero data_t column (the normal,
+# no-point-mass case is always 0). See mesa_data_interp.py's own
+# detection code and MESA_data/example_models_rob/binary (point_mass_index
+# constant at 2 throughout - a real companion with no stellar model).
+point_mass_index = "point_mass_index"
+
+# Arbitrary run-wide scalar constants (not per-frame data_t arrays) - e.g.
+# mass_transfer_alpha/beta/delta/gamma, which are fixed &binary_controls
+# inlist values for the whole run, not MESA output columns at all. See
+# convertMesaData()'s own extra_metadata kwarg and web_export.py's
+# _collect_leaf for how this reaches the web bundle's manifest.
+extra_metadata = "extra_metadata"

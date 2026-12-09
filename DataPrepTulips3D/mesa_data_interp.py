@@ -71,20 +71,31 @@ def save_to_texture(d, directory):
     # chem_abun_id[time, radius, theta]
     #
     shape = d[key.data_chem_abun_id].shape
-    prof_directory = os.path.join(directory, "chem_abun")
-    prof_directory_col = os.path.join(directory, "chem_abun_color")
-    os.makedirs(prof_directory, exist_ok=True)
-    os.makedirs(prof_directory_col, exist_ok=True)
-    for t in range(shape[0]):
-        d_2, d_max = set_2D_data_to_R_channel(d[key.data_chem_abun_id][t,:,:])
-        filename_full = f"chem_data_{round(d_max,4)}_nrTh{shape[2]}_.{str(t)}" #.zfill(4)
-        save_texture(d_2, os.path.join(prof_directory, filename_full))
+    if shape[2] == 0:
+        # No per-species composition profile available at all (e.g. no
+        # real MESA profile files for this run - see
+        # loadMesaProfileFromHistoryZones, which returns chem_abun_id with
+        # zero isotopes/theta-slots in that case) - nothing meaningful to
+        # bake, and baking it anyway would silently divide by zero (an
+        # all-empty slice's own max() is 0) into a NaN-filled texture, the
+        # same class of bug point_mass_index's own exclusion comment
+        # documents elsewhere in this file.
+        print("  X No per-species composition profile available - skipping chem_abun bake")
+    else:
+        prof_directory = os.path.join(directory, "chem_abun")
+        prof_directory_col = os.path.join(directory, "chem_abun_color")
+        os.makedirs(prof_directory, exist_ok=True)
+        os.makedirs(prof_directory_col, exist_ok=True)
+        for t in range(shape[0]):
+            d_2, d_max = set_2D_data_to_R_channel(d[key.data_chem_abun_id][t,:,:])
+            filename_full = f"chem_data_{round(d_max,4)}_nrTh{shape[2]}_.{str(t)}" #.zfill(4)
+            save_texture(d_2, os.path.join(prof_directory, filename_full))
 
-        d_3 = set_color_map_chem_abun(d[key.data_chem_abun_id][t,:,:])
-        filename_full = f"color_chem_data_nrTh{shape[2]}_.{str(t)}" #.zfill(4)
-        save_texture(d_3, os.path.join(prof_directory_col, filename_full))
-        d[key.dir_structure].update(\
-                {key.chem_abun_filename: f"color_chem_data_nrTh{shape[2]}_.0.exr"})
+            d_3 = set_color_map_chem_abun(d[key.data_chem_abun_id][t,:,:])
+            filename_full = f"color_chem_data_nrTh{shape[2]}_.{str(t)}" #.zfill(4)
+            save_texture(d_3, os.path.join(prof_directory_col, filename_full))
+            d[key.dir_structure].update(\
+                    {key.chem_abun_filename: f"color_chem_data_nrTh{shape[2]}_.0.exr"})
 
     # Now save the Roche lobe shape grids (theta x phi, per frame), one per
     # star - see roche_lobe.py / blender_keys_prep.py. Unlike the chem_abun
@@ -265,7 +276,19 @@ def save_to_texture(d, directory):
             data_dir_dict.update({_key: {"filename":filename_full+".exr", "max_value":d_max}})
         elif _key == "logTeff_color":
             print("Colored already done")
-        elif _key in ["log_abs_mdot", "lg_mstar_dot_1", "lg_mstar_dot_2"]:
+        elif _key in ["log_abs_mdot", "lg_mstar_dot_1", "lg_mstar_dot_2",
+                      "lg_mtransfer_rate", "lg_system_mdot_1", "lg_system_mdot_2",
+                      "lg_wind_mdot_1", "lg_wind_mdot_2"]:
+            # Same "log10 of a mass-loss/transfer rate" shape as
+            # log_abs_mdot/lg_mstar_dot_1/2 above (same always-negative-
+            # in-practice assumption, same real exception near a run's
+            # final rows) - the alpha/beta-channel and wind-channel
+            # columns added for the mass-transfer-type breakdown (Ben:
+            # "there should be outputs for the different types of mass
+            # transfer") need the identical abs-max-with-sign-preserved
+            # fix, not the generic plain-max branch below (confirmed by
+            # reproducing this exact "Array not normed to one" crash with
+            # these five added to the generic branch instead).
             # These are log10 of a mass-loss/transfer rate, so "should"
             # always be negative (any realistic rate is << 1 Msun/yr) - but
             # this assumption genuinely breaks at a run's very final rows
@@ -404,9 +427,18 @@ def convertMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
                     profiles=[], r_grid_name="mass", is_binary=False, binary_nr=1,\
                     n_theta_rochelobe=128, n_phi_rochelobe=24,\
                     n_x_potential=64, n_y_potential=64, potential_softening=0.1,\
-                    export_web_bundle=True, web_bundle_filename=None):
+                    export_web_bundle=True, web_bundle_filename=None,\
+                    extra_metadata=None):
 
     # binary_nr = 1 or 2
+    # extra_metadata: optional dict of arbitrary run-wide SCALAR constants
+    # (not per-frame data_t arrays) to carry into the web bundle's
+    # manifest - e.g. {"mass_transfer_alpha": 0.1, "mass_transfer_beta":
+    # 0.4, "mass_transfer_delta": 0.1, "mass_transfer_gamma": 1.5} for a
+    # run with non-conservative mass transfer. These are fixed
+    # &binary_controls inlist values, not something derivable from MESA's
+    # own output, so the caller supplies them directly. See
+    # web_export.py's _collect_leaf (manifest["extra_metadata"]).
 
     pickle_file = os.path.join(save_to_dir, pickle_filename)
 
@@ -423,6 +455,7 @@ def convertMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
         d.update({key.dir_structure:{"pickle_filename": pickle_filename}})
         d.update({key.is_binary: is_binary})
         d.update({key.binary_nr: binary_nr})
+        d.update({key.extra_metadata: extra_metadata or {}})
 
         text_dir = "textures"
         texture_dir = os.path.join(save_to_dir, text_dir)
@@ -481,7 +514,21 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     """
 
     if len(profiles) == 0:
-        profiles = ['mass', 'logT', 'logRho', 'he4'] + ["en"]
+        # "mixing_type" (Ben: "the MESA data also contains mixing data
+        # (convection, overshooting, etc.) ... add a profile view ... that
+        # shows the different mixings in the model") - MESA's own
+        # dominant-mixing-process-per-zone column, an integer code (see
+        # const/public/const_def.f90: 0=no_mixing, 1=convective_mixing,
+        # 2=overshoot_mixing, 3=semiconvective_mixing, 4=thermohaline_mixing,
+        # 5=rotation_mixing, 6=rayleigh_taylor_mixing, 7=minimum_mixing,
+        # 8=anonymous_mixing, 9=leftover_convective_mixing,
+        # 10=phase_separation_mixing - numbering fixed since MESA r15140).
+        # Categorical, like the chemical-species IDs below (NOT a
+        # continuous physical quantity) - loadMesaProfile special-cases
+        # its own radial resampling to nearest-neighbour for this column,
+        # same reasoning as chem_abun's own "interpolating IDs is
+        # meaningless" comment.
+        profiles = ['mass', 'logT', 'logRho', 'he4'] + ["en", "mixing_type"]
 
     if verbose_timing: _ = time()
 
@@ -510,13 +557,35 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     print("Loading Teff")
     logTeff_values, logTeff_colors = loadMesaTeffData(m, age_indices=_age_indices)
 
-    print("Loading Profiles")
-    data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id \
-                                         = loadMesaProfile(m , mesa_LOGS_directory, \
-                                                    r_resolution = r_resolution,\
-                                                    profile_names=profiles, \
-                                                    r_grid_name=r_grid_name, \
-                                                    age_indices = _age_indices)
+    # Some MESA runs have no time-resolved profile series at all (no
+    # profiles.index - e.g. profile_interval=-1, only a single final-state
+    # profile written elsewhere - see MESA_data/example_models_rob's own
+    # investigation) - loadMesaProfile's very first step (_find_profile)
+    # would otherwise crash immediately in mesaPlot's own
+    # _loadProfileIndex. Fall back to reconstructing whichever requested
+    # profile quantities have a "zoned profile" proxy baked into the
+    # history file instead (see loadMesaProfileFromHistoryZones);
+    # everything else (mass/logT/logRho/he4/chemical composition/...) is
+    # simply dropped rather than guessed at.
+    has_profile_files = _has_profile_series(mesa_LOGS_directory)
+    if has_profile_files:
+        print("Loading Profiles")
+        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles \
+                                             = loadMesaProfile(m , mesa_LOGS_directory, \
+                                                        r_resolution = r_resolution,\
+                                                        profile_names=profiles, \
+                                                        r_grid_name=r_grid_name, \
+                                                        age_indices = _age_indices)
+    else:
+        print("  X No profiles.index found in this LOGS directory - this run has no "
+              "time-resolved profile data. Falling back to history-file zone data "
+              "(burn/mixing regions) for whichever requested profile quantities are "
+              "derivable that way.")
+        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles \
+                                             = loadMesaProfileFromHistoryZones(m, \
+                                                        r_resolution = r_resolution,\
+                                                        age_indices = _age_indices, \
+                                                        profile_names=profiles)
 
     print("Loading History")
     _data_t = loadMesaHistory(m, age_indices=_age_indices)
@@ -558,8 +627,12 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     # surface value) rather than baked as a full per-radius texture like
     # 'mass'/'logT'/etc., since only "how fast is this star spinning right
     # now" is needed for an arrow's length - see loadMesaProfileScalarSurface.
-    print("Loading rotation (profile 'omega', surface value)")
-    omega_surf = loadMesaProfileScalarSurface(m, mesa_LOGS_directory, "omega", _age_indices)
+    omega_surf = None
+    if has_profile_files:
+        print("Loading rotation (profile 'omega', surface value)")
+        omega_surf = loadMesaProfileScalarSurface(m, mesa_LOGS_directory, "omega", _age_indices)
+    else:
+        print("  X No profile files - skipping rotation (omega_surf needs real profile data)")
     if omega_surf is not None:
         _data_t.update({"omega_surf": omega_surf})
         print("  Added omega_surf (surface angular velocity, rad/s)")
@@ -853,6 +926,27 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     print(type(_age_indices[0]))
     print()
 
+    # Which star (if any) is a MESA point-mass companion - no real stellar
+    # model, no LOGS/history/profile data of its own at all (e.g.
+    # MESA_data/example_models_rob/binary: evolve_both_stars=.false.,
+    # star 2 is an 8.8 Msun point mass, point_mass_index constant at 2 for
+    # the whole run). 0 (MESA's own "neither star" value) when the column
+    # is absent entirely, matching every normal full-binary run in this
+    # project. Read as a run-wide SCALAR (not baked into _data_t as a
+    # per-frame array) - see blender_keys_prep.py's own point_mass_index
+    # doc comment for why.
+    point_mass_star = 0
+    if "point_mass_index" in m.hist.keys():
+        _pmi_values = np.unique(m.hist.point_mass_index)
+        if len(_pmi_values) > 1:
+            print(f"  ! point_mass_index is NOT constant over this run ({_pmi_values}) - "
+                  f"using its value at the final model")
+            point_mass_star = int(m.hist.point_mass_index[-1])
+        else:
+            point_mass_star = int(_pmi_values[0])
+        if point_mass_star != 0:
+            print(f"  Star {point_mass_star} is a point-mass companion (point_mass_index={point_mass_star})")
+
     result = {\
             "info":"",\
             "MESA_file": mesa_LOGS_directory,\
@@ -866,6 +960,7 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
             key.t_resolution_orig: t_resolution_orig, \
             key.time_scale_type: time_scale_type, \
             key.r_resolution: r_resolution,\
+            key.point_mass_index: point_mass_star,\
             key.data_prof_t_r: data_array_prof,\
             key.data_chem_t_r: chem_array,\
             key.data_chem_abun_id: chem_abun_id,\
@@ -909,6 +1004,22 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
             key.particle_pool_launch_speed: mass_transfer_particles.DEFAULT_LAUNCH_SPEED,
         })
     return result
+
+def _has_profile_series(mesa_LOGS_directory):
+    '''Whether this LOGS directory has an actual time-resolved profile
+    series (a profiles.index file, plus whichever profileN.data files it
+    indexes) that mesaPlot's own loadProfile()/_find_profile() can read.
+    Some MESA runs are deliberately configured with profile_interval=-1
+    (never write a profile DURING the run) and only write a single
+    final-state profile elsewhere via write_profile_when_terminate (e.g.
+    a "profile_end.data" that profiles.index never indexed at all) - see
+    MESA_data/example_models_rob's own investigation. Checking for
+    profiles.index directly (rather than, say, try/except-ing
+    _find_profile) is simplest and matches exactly what mesaPlot's own
+    _loadProfileIndex needs: a bare np.genfromtxt(f + "/profiles.index"),
+    which raises if the file is missing.'''
+    return os.path.isfile(os.path.join(mesa_LOGS_directory, "profiles.index"))
+
 
 def _find_profile(m, mesa_LOGS_directory, time_ind=0):
     '''Loads (into m.prof, mesaPlot's own shared-state convention) whichever
@@ -958,6 +1069,122 @@ def loadMesaProfileScalarSurface(m, mesa_LOGS_directory, column_name, age_indice
     return values
 
 
+# Which convertMesaData-facing profile names have a "zoned profile"
+# substitute bakeable from the history file alone (see
+# _loadZoneDataFromHistory), and which (qtop, type) history-column prefix
+# family backs each one.
+_HISTORY_ZONE_FAMILIES = {
+    "en": ("burn_qtop_", "burn_type_"),
+    "mixing_type": ("mix_qtop_", "mix_type_"),
+}
+
+
+def loadMesaProfileFromHistoryZones(m, r_resolution, age_indices, profile_names):
+    """Fallback for loadMesaProfile() when this run has no time-resolved
+    profile series at all (_has_profile_series() is False - e.g. a run
+    with profile_interval=-1 that only ever wrote one final-state
+    profile, never indexed in a profiles.index). Reconstructs whichever
+    of the requested profile_names have a low-resolution profile proxy
+    baked into the history file itself, as MESA's own zoned burn/mix
+    region columns (burn_qtop_N/burn_type_N for "en", mix_qtop_N/
+    mix_type_N for "mixing_type" - see _loadZoneDataFromHistory, which
+    this generalizes from the existing loadMesaEnergyData). Genuine
+    structural profile quantities (mass/logT/logRho/he4/...) have no such
+    proxy and are simply dropped, with a clear message, rather than
+    guessed at - likewise chemical composition, which the history file
+    only carries as single-point center_*/surface_* values (see
+    MESA_data/example_models_rob's own investigation), not a zoned
+    profile like burn/mix.
+
+    Returns the exact same 7-tuple shape as loadMesaProfile (data_array,
+    chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list,
+    chem_abun_id, profile_names) so loadMesaData can treat either path
+    the same way - chem_array/chem_abun_id/elem_list all come back EMPTY
+    (zero isotopes - no composition profile is available at all here),
+    which save_to_texture already knows to skip (same "absent -> just
+    skip" idiom used throughout this pipeline for optional data).
+
+    "mass" is special-cased (NOT dropped like logT/logRho/he4/... below):
+    every per-frame grid this function builds is already, BY CONSTRUCTION,
+    uniform in enclosed-MASS (burn_qtop_N/mix_qtop_N are mass fractions,
+    see _loadZoneDataFromHistory), so the enclosed mass at grid index i is
+    exactly known - not a proxy/approximation at all, just the grid's own
+    coordinate. This "mass" row is what the web viewer's default "Enclosed
+    Mass" radial mode reads to position each point (see TULIPS-3D-WEB's
+    profileView.js massProfileIndex) - omitting it (the original bug here)
+    silently fell through to that viewer's OTHER, uniform-RADIUS fallback
+    positioning instead, which is wrong for a mass-uniform grid: it
+    visually spread out the core-concentrated burning/mixing zones over
+    far more of the apparent RADIUS than they actually occupy (Ben: "the
+    energy generation seems to be red for over half the radius ... this
+    should be focussed much more in the core")."""
+    available = [
+        name for name in profile_names
+        if name == "mass" or (name in _HISTORY_ZONE_FAMILIES and _history_zone_data_available(m, _HISTORY_ZONE_FAMILIES[name][0]))
+    ]
+    for name in profile_names:
+        if name in available:
+            continue
+        reason = ("this run's history file doesn't have that zone family either"
+                   if name in _HISTORY_ZONE_FAMILIES else
+                   "no zoned profile proxy exists for it in the history file at all "
+                   "(only 'mass', 'en' and 'mixing_type' do)")
+        print(f"  X '{name}' not available without real profile files - {reason} - dropping")
+    profile_names = available
+
+    if not profile_names:
+        raise RuntimeError(
+            "No profile files AND no history-file zone data (burn_qtop_*/mix_qtop_*) "
+            "found either - nothing to build a profile from at all. Add "
+            "'mixing_regions 40'/'burning_regions 40' to this run's history_columns.list "
+            "(requires a rerun), or provide real profile files."
+        )
+
+    n_t = len(age_indices)
+    data_array = np.zeros((len(profile_names), n_t, r_resolution))
+    R_star_from_grid = np.zeros((len(profile_names), n_t))
+    R_star_from_grid_Rsun = np.zeros((len(profile_names), n_t))
+
+    # There's no per-zone Rsun info in the burn/mix history columns at all
+    # (qtop is a MASS fraction, not a radius) - fall back to the single
+    # whole-star surface radius (Rsun) the history file has directly, same
+    # value broadcast across every included profile row (same redundancy
+    # web_export.py's own docstring already notes for the normal
+    # real-profile path).
+    if "log_R" in m.hist.keys():
+        r_rsun_t = 10. ** m.hist.log_R[age_indices]
+    else:
+        print("  X No log_R history column either - R_star_from_grid_Rsun will be all zero")
+        r_rsun_t = np.zeros(n_t)
+
+    sm = m.hist.star_mass
+    for i_name, name in enumerate(profile_names):
+        if name == "mass":
+            # The grid's own coordinate (see this function's own
+            # docstring) - not read from any burn/mix zone columns at
+            # all, just the same [0, star_mass] span every OTHER row's
+            # own _loadZoneDataFromHistory call independently rebuilds
+            # its grid over for this same frame.
+            for i, t in enumerate(age_indices):
+                data_array[i_name, i, :] = np.linspace(0., sm[t], num=r_resolution)
+                R_star_from_grid[i_name, i] = sm[t]
+            R_star_from_grid_Rsun[i_name, :] = r_rsun_t
+            continue
+        qtop_prefix, qtype_prefix = _HISTORY_ZONE_FAMILIES[name]
+        interp_kind = "nearest" if name == "mixing_type" else "linear"
+        for i, t in enumerate(age_indices):
+            _R_max, _prop = _loadZoneDataFromHistory(m, t, r_resolution, qtop_prefix, qtype_prefix, interp_kind=interp_kind)
+            data_array[i_name, i, :] = _prop
+            R_star_from_grid[i_name, i] = _R_max
+        R_star_from_grid_Rsun[i_name, :] = r_rsun_t
+
+    elem_list = []
+    chem_array = np.zeros((0, n_t, r_resolution))
+    chem_abun_id = np.zeros((n_t, r_resolution, 0))
+
+    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names
+
+
 def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
                     r_resolution,
                     r_grid_name, age_indices):
@@ -982,6 +1209,19 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
         if "h1_1" in elem_list:
             elem_list.remove("h1_1")
 
+    # Not every MESA run's own profile_columns.list enables every column
+    # convertMesaData's default `profiles` list asks for (e.g. "mixing_type"
+    # is absent entirely for some older/differently-configured runs, like
+    # binary_spin_contact_8.4days_5Msun_3.125Msun_v2's) - drop any requested
+    # name this run genuinely doesn't have (same "column not found -> just
+    # absent, no placeholder" idiom loadMesaHistory already uses for its own
+    # optional columns), rather than crash or ship a column that's secretly
+    # all-NaN. "en" is exempt - it's computed by loadMesaEnergyData, not a
+    # raw profile column, so it's never actually looked up by name here.
+    profile_names = [
+        pname for pname in profile_names
+        if pname == "en" or pname in _prof.data.dtype.names
+    ]
 
     # DOING THE PROFILES
     print("Working on profile data")
@@ -1018,7 +1258,13 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
                 _new_r = np.linspace(min(_r), max(_r), num=r_resolution)
 
                 # print(i_prof_name, prop.shape)
-                f = interp1d(_r, _prop, bounds_error=False, fill_value=np.nan)
+                # mixing_type is a categorical code (see this function's
+                # caller for the full 0-10 mapping) - linearly interpolating
+                # between e.g. "no_mixing"=0 and "convective_mixing"=1 would
+                # invent a meaningless 0.5, so resample it to the nearest
+                # existing zone instead, same as chem_abun's own species IDs.
+                interp_kind = "nearest" if pname == "mixing_type" else "linear"
+                f = interp1d(_r, _prop, kind=interp_kind, bounds_error=False, fill_value=np.nan)
                 _prop = f(_new_r)
                 _R_max = max(_r)
 
@@ -1104,34 +1350,53 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
                 # list_color.append(vert_color)
         # abundances_cummulative
 
-    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id
+    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names
 
 
 
-def loadMesaEnergyData(m, time_index, r_resolution, verbose_timing=False):
-    '''Reads in Energy production data from a mesa file'''
+def _history_zone_data_available(m, qtop_prefix):
+    '''Clean presence check for a history-file "zoned profile" family (e.g.
+    "burn_qtop_"/"mix_qtop_" - see _loadZoneDataFromHistory) - just looks
+    for the first zone's column, no exception raised either way. Unlike
+    loadMesaEnergyData's own hard-crash-if-missing behaviour (appropriate
+    there: that function only ever runs after the caller already
+    explicitly asked for "en"), this is for deciding UP FRONT, for an
+    arbitrary list of requested profile names, which ones are even worth
+    attempting - see loadMesaProfileFromHistoryZones.'''
+    return (qtop_prefix + "1") in m.hist.data.dtype.names
 
-    # We need these indices for the burning data
-    qtop = "burn_qtop_"
-    qtype = "burn_type_"
 
-    # A check if data is avaliable
-    try:
-        m.hist.data[qtop + "1"]
-    except ValueError:
-        raise KeyError(
-            "No field " + qtop + "* found, add mixing_regions 40 and burning_regions 40 to your history_columns.list")
+def _loadZoneDataFromHistory(m, time_index, r_resolution, qtop_prefix, qtype_prefix, interp_kind="linear"):
+    '''Shared implementation behind loadMesaEnergyData (qtop_prefix=
+    "burn_qtop_", qtype_prefix="burn_type_") and
+    loadMesaProfileFromHistoryZones's own "mixing_type" handling
+    (qtop_prefix="mix_qtop_", qtype_prefix="mix_type_") - MESA's
+    "mixing_regions 40"/"burning_regions 40" history-column macros each
+    expand into up to 40 (qtop, type) pairs per model: a coarse, zoned
+    "profile" of mass-coordinate boundaries (qtop, as a fraction of
+    star_mass) tagged with a process-type code, baked directly into the
+    history file - usable as a profile substitute even for a run that
+    never wrote real time-resolved MESA profiles at all (see
+    MESA_data/example_models_rob's own investigation: profile_interval=-1
+    there means there's no profiles.index/profileN.data series to
+    resample, only this history-embedded zone data and a single final
+    snapshot profile).
 
+    Returns (R_max, prop_on_r_grid) - same shape as loadMesaProfile's own
+    per-(profile_name, age_index) inner-loop result, just computed from
+    the history file instead of a real profile. interp_kind: passed
+    straight through to interp1d - "linear" (default, matches
+    loadMesaEnergyData's own original behaviour for "en") for a genuinely
+    continuous quantity, "nearest" for a categorical zone-type code like
+    "mixing_type" (same "don't invent a meaningless fractional category"
+    reasoning loadMesaProfile's own real-profile path already applies to
+    that exact column).'''
     sm = m.hist.star_mass
 
-    time_indices = len(sm)
-
-    if verbose_timing: _ = time()
-
-    num_burn_zones = int([xx.split('_')[2] for xx in m.hist.data.dtype.names if qtop in xx][-1])
+    num_zones = int([xx.split('_')[2] for xx in m.hist.data.dtype.names if qtop_prefix in xx][-1])
     # Per time stamp we will have radii and values, which we list in these variables:
-    list_r = [np.abs(m.hist.data[qtop + str(region)][time_index] * sm[time_index]) for region in range(1, num_burn_zones + 1)]
-    list_E = [m.hist.data[qtype + str(region)][time_index] for region in range(1, num_burn_zones + 1)]
+    list_r = [np.abs(m.hist.data[qtop_prefix + str(region)][time_index] * sm[time_index]) for region in range(1, num_zones + 1)]
+    list_E = [m.hist.data[qtype_prefix + str(region)][time_index] for region in range(1, num_zones + 1)]
 
     # We make one data array
     _d = np.array([list_r, list_E])
@@ -1150,11 +1415,30 @@ def loadMesaEnergyData(m, time_index, r_resolution, verbose_timing=False):
         _prop = np.concatenate([[_prop[0]],_prop])
 
     _new_r = np.linspace(min(_r), max(_r), num=r_resolution)
-    f = interp1d(_r, _prop, bounds_error=False, fill_value=np.nan)
+    f = interp1d(_r, _prop, kind=interp_kind, bounds_error=False, fill_value=np.nan)
     _prop = f(_new_r)
     _R_max = max(_r)
 
     return _R_max, _prop #v, r# E_value, E_grid
+
+
+def loadMesaEnergyData(m, time_index, r_resolution, verbose_timing=False):
+    '''Reads in Energy production data from a mesa file'''
+
+    # We need these indices for the burning data
+    qtop = "burn_qtop_"
+    qtype = "burn_type_"
+
+    # A check if data is avaliable
+    try:
+        m.hist.data[qtop + "1"]
+    except ValueError:
+        raise KeyError(
+            "No field " + qtop + "* found, add mixing_regions 40 and burning_regions 40 to your history_columns.list")
+
+    if verbose_timing: _ = time()
+
+    return _loadZoneDataFromHistory(m, time_index, r_resolution, qtop, qtype)
 
 
 def loadMesaTeffData(mesa_object, age_indices, verbose_timing=False):
@@ -1181,6 +1465,35 @@ def loadMesaHistory(mesa_object, age_indices):
     labels = ["omega", "v_rot", "j_tot"]
     labels += ["period_days", "binary_separation", "eccentricity", "v_orb_1", "v_orb_2", "rl_1", "rl_2", "log_abs_mdot", "lg_mstar_dot_1", "lg_mstar_dot_2"]#, "star_1_radius", "star_2_radius"]
     labels += ["star_1_mass", "star_2_mass"]  # needed for the Roche-lobe mass ratio (roche_lobe.py)
+    # Per-channel mass-transfer breakdown (Ben: "there should be outputs
+    # for the different types of mass transfer") - lg_system_mdot_1/2 are
+    # MESA's own per-star "mass lost from the system due to inefficient
+    # mass transfer" rate: at whichever star is currently donor_index,
+    # that's the ALPHA channel (fast wind from the donor's vicinity); at
+    # the other star, it's the BETA channel (isotropic re-emission from
+    # the accretor's vicinity) - see binary_mdot.f90's own
+    # mdot_system_transfer(d_i)=mtransfer_rate*alpha /
+    # mdot_system_transfer(a_i)=mtransfer_rate*beta. donor_index is
+    # included so the consumer can tell which column means which channel
+    # at any given frame (it can flip, e.g. after a mass-ratio reversal).
+    # lg_wind_mdot_1/2 is each star's own ordinary stellar wind mass loss -
+    # a separate "type" of mass loss, not one of alpha/beta/delta/gamma.
+    # There is no default MESA history column for the DELTA channel
+    # (circumbinary coplanar toroid, b% mdot_system_cct) - it isn't
+    # exposed as a loggable column at all, only derivable as
+    # mass_transfer_delta * mtransfer_rate (see convertMesaData's
+    # extra_metadata for the delta constant itself; lg_mtransfer_rate
+    # here is that mtransfer_rate). GAMMA isn't a mass-loss channel (it
+    # only sets the toroid's angular-momentum lever arm, already folded
+    # into jdot_ml/jdot_missing_wind) - exposed only as a scalar constant.
+    # point_mass_index deliberately NOT included: it's always 0 for every
+    # run in this project (neither star is ever a point mass/BH) - a
+    # genuinely constant-zero data_t column divides by its own max()==0 in
+    # save_to_texture's generic branch, silently producing a NaN-filled
+    # texture rather than crashing (confirmed: no real information lost by
+    # dropping it here, since donor_index alone already lets a consumer
+    # tell donor from accretor).
+    labels += ["lg_mtransfer_rate", "lg_system_mdot_1", "lg_system_mdot_2", "lg_wind_mdot_1", "lg_wind_mdot_2", "fixed_xfer_fraction", "eff_xfer_fraction", "donor_index"]
     labels += ["log_L"]  # luminosity, needed for the HR diagram (log_L vs logTeff - see TULIPS-3D-WEB's hrDiagram.js)
     # needed for core_burning.classify_core_burning below - two aliases
     # for the exact same quantity (confirmed identical values directly),

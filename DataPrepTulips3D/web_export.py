@@ -65,11 +65,27 @@ def _collect_leaf(d, prefix, add_array):
         "r_label": d.get("r_label", "mass"),
         "prof_labels": list(d[key.prof_labels]),
         "chem_elem_labels": list(d.get(key.chem_elem_labels, [])),
+        # Run-wide scalar constants (e.g. mass_transfer_alpha/beta/delta/
+        # gamma) - see convertMesaData's own extra_metadata kwarg.
+        "extra_metadata": dict(d.get(key.extra_metadata, {})),
+        # 0 = neither star is a point mass (the normal case), 1 or 2 = that
+        # star is a MESA point-mass companion with no real stellar model
+        # of its own - see blender_keys_prep.py's own point_mass_index doc
+        # comment and mesa_data_interp.py's detection code.
+        "point_mass_index": int(d.get(key.point_mass_index, 0)),
     }
 
     # --- radial profile data (always present) ---
     add_array(pname(key.data_prof_t_r), d[key.data_prof_t_r])  # (n_labels, t, r)
-    if key.data_chem_abun_id in d:
+    # A run with no real profile files (only history-file zone data - see
+    # mesa_data_interp.py's loadMesaProfileFromHistoryZones) still has a
+    # data_chem_abun_id key, just genuinely zero-width (no per-species
+    # composition data exists at all for that case) - skip writing it
+    # out entirely rather than shipping a useless 0-byte array the web
+    # viewer would otherwise (incorrectly) treat as "chemical composition
+    # data is available" (see TULIPS-3D-WEB's own profileView.js, which
+    # keys this off n_theta_chem being absent/0).
+    if key.data_chem_abun_id in d and d[key.data_chem_abun_id].shape[2] > 0:
         add_array(pname(key.data_chem_abun_id), d[key.data_chem_abun_id])  # (t, r, n_theta_chem)
         manifest["n_theta_chem"] = int(d[key.data_chem_abun_id].shape[2])
 

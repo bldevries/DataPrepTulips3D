@@ -137,6 +137,54 @@ Point the TULIPS-3D addon's "Star options" sidebar directory field at
 `OUT_DIR` and click "Create" - see the TULIPS-3D repo's own docs for the
 addon side.
 
+### 3a. Combining all `time_scale_type`s into one bundle (single star, or a binary with a point-mass companion)
+
+This is the single-star equivalent of section 4a below - the same idea
+(prep once per `time_scale_type`, then combine), just with `is_binary=False`
+and a flat `{time_scale_type: d}` dict instead of a nested per-star one:
+
+```python
+import os
+from DataPrepTulips3D.mesa_data_interp import convertMesaData
+from DataPrepTulips3D.web_export import export_for_web_combined
+
+MESA_LOGS = "/path/to/your/run/LOGS"
+OUT_BASE = "/path/to/prepped_data"
+
+variants = {}
+for scale_type in ("log_to_end", "model_number", "linear"):
+    out_dir = os.path.join(OUT_BASE, f"t1000_{scale_type}")
+    os.makedirs(out_dir, exist_ok=True)
+    d = convertMesaData(
+        mesa_LOGS_directory=MESA_LOGS,
+        t_resolution=1000,
+        r_resolution=100,
+        save_to_dir=out_dir,
+        time_scale_type=scale_type,
+    )
+    variants[scale_type] = d
+
+export_for_web_combined(variants, os.path.join(OUT_BASE, "MESA_data_dict.tulips3dweb"), is_binary=False)
+```
+
+See `testing/scripts/run_dataprep_single_11Msun_van_Eva.py` (in the
+top-level `tulips3d` project) for this exact pattern used on a real run.
+
+**A binary with a point-mass companion** (one real star plus a compact
+companion MESA only tracks as a point mass - e.g. a run done with MESA's
+`binary` module where one side has no real stellar structure, such as
+`example_models_rob/binary`) is prepped exactly this way too: you only
+have ONE real star's `LOGS`/history to feed in, so treat it as a single
+star (`is_binary=False` here, and don't pass `is_binary=True`/`binary_nr`
+to `convertMesaData` for it either - there's no second star's data to
+prep). MESA's own `point_mass_index` history column (constant for the
+whole run: 0 = no point mass, 1 or 2 = which star is the point mass) is
+picked up automatically by `convertMesaData` with no extra argument
+needed, and carried through into the combined bundle's manifest - the web
+viewer reads it and still shows a Binary view, rendering the point-mass
+companion as a plain grey sphere sized to its Schwarzschild radius
+instead of a textured star.
+
 ## 4. Binary system (two stars)
 
 A binary run needs to be prepped **once per star**, into **two separate
@@ -178,6 +226,89 @@ file actually contains both stars' masses, the orbital separation, and
 nothing extra to enable. In the Blender addon, point "Star 1" at
 `my_binary_star1` and "Star 2" at `my_binary_star2`, then use "Create
 binary".
+
+### 4a. Combining into one `.tulips3dweb` bundle (all time_scale_types, both stars)
+
+For the web viewer specifically (not the Blender addon, which reads each
+`save_to_dir` separately), the normal pattern is to run `convertMesaData`
+once per `(time_scale_type, star)` combination - 3 time_scale_types x 2
+stars = 6 calls - keeping each call's returned dict around, then make ONE
+combined bundle out of all of them with `export_for_web_combined`. That
+function's signature is:
+
+```python
+def export_for_web_combined(variants, out_path, is_binary=False):
+```
+
+- `variants`: a dict shaped `{time_scale_type: {1: d_star1, 2: d_star2}}`
+  for a binary (or just `{time_scale_type: d}` for a single star) - NOT
+  something it looks up on its own, you build this dict yourself out of
+  whatever `convertMesaData` returned for each call.
+- `out_path`: the full path (including filename) to write the combined
+  `.tulips3dweb` file to, e.g.
+  `os.path.join(OUT_BASE, "MESA_data_dict.tulips3dweb")`.
+- `is_binary`: `True` for a binary (so it knows `variants[ts]` is a
+  `{1: ..., 2: ...}` pair rather than a single dict).
+
+Full worked example, all three `time_scale_type`s, both stars, one
+combined bundle at the end:
+
+```python
+import os
+from DataPrepTulips3D.mesa_data_interp import convertMesaData
+from DataPrepTulips3D.web_export import export_for_web_combined
+
+BASE = "/path/to/your/binary/run"       # contains LOGS1/ and LOGS2/
+OUT_BASE = "/path/to/prepped_data"
+T_RES = 1000
+
+variants = {}
+for time_scale_type in ("log_to_end", "linear", "model_number"):
+    stars = {}
+    for nr, logs, hist in [(1, "LOGS1", "history1.data"), (2, "LOGS2", "history2.data")]:
+        out_dir = os.path.join(OUT_BASE, f"t{T_RES}_{time_scale_type}", f"star{nr}")
+        os.makedirs(out_dir, exist_ok=True)
+        d = convertMesaData(
+            mesa_LOGS_directory=os.path.join(BASE, logs),
+            t_resolution=T_RES,
+            r_resolution=100,
+            save_to_dir=out_dir,
+            filename_history=hist,
+            time_scale_type=time_scale_type,
+            is_binary=True,
+            binary_nr=nr,
+        )
+        stars[nr] = d
+    variants[time_scale_type] = stars
+
+# variants is now {"log_to_end": {1: d, 2: d}, "linear": {1: d, 2: d}, "model_number": {1: d, 2: d}}
+export_for_web_combined(variants, os.path.join(OUT_BASE, "MESA_data_dict.tulips3dweb"), is_binary=True)
+```
+
+Drop the resulting `<OUT_BASE>/MESA_data_dict.tulips3dweb` onto the
+TULIPS-3D-WEB page - it gives the "Time Scale" dropdown (switching
+between all three `time_scale_type`s) and both the Profile and Binary
+views, all from that one file.
+
+If you've already run `convertMesaData` in an earlier session and don't
+have those `d` dicts in memory anymore (they were loaded from each
+`save_to_dir`'s pickle, not recomputed), use `combine_from_prepped_dirs`
+instead - same `is_binary`/`out_path` arguments, but takes directory
+paths rather than the dicts themselves:
+
+```python
+from DataPrepTulips3D.web_export import combine_from_prepped_dirs
+
+variant_dirs = {
+    ts: {nr: os.path.join(OUT_BASE, f"t{T_RES}_{ts}", f"star{nr}") for nr in (1, 2)}
+    for ts in ("log_to_end", "linear", "model_number")
+}
+combine_from_prepped_dirs(variant_dirs, os.path.join(OUT_BASE, "MESA_data_dict.tulips3dweb"), is_binary=True)
+```
+
+See `testing/scripts/run_dataprep_binary_8.4days_5Msun_3.125Msun_van_Eva.py`
+(in the top-level `tulips3d` project) for this exact pattern used on a
+real run.
 
 ## 5. Choosing `t_resolution` and `time_scale_type`
 
