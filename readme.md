@@ -1,5 +1,13 @@
 
+<div align="center">
+<img src="images/Tulips3D_acronym_text_transparent.png" alt="" width="720" height="auto">
+</div>
+
+<hr style="border:2px solid gray">
+
 <h1 align="center">DataPrepTulips3D</h1>
+
+<hr style="border:2px solid gray">
 
 ## Authors
 <a href="https://evalaplace.github.io/tools/tulips/" target="_blank">Eva Laplace</a>
