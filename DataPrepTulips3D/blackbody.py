@@ -70,8 +70,6 @@ You should have received a copy of the GNU Lesser General Public License
 along with ColorPy.  If not, see <http://www.gnu.org/licenses/>.
 '''
 import math
-import numpy
-from . import colormodels
 from . import ciexyz
 
 # Physical constants in mks units
@@ -120,82 +118,14 @@ def blackbody_color(T_K):
     xyz = ciexyz.xyz_from_spectrum(spectrum)
     return xyz
 
-#
-# Figures
-#
-
-
-def blackbody_patch_plot(T_list, title, filename):
-    '''Draw a patch plot of blackbody colors for the given temperature range.'''
-    xyz_colors = []
-    color_names = []
-    for Ti in T_list:
-        xyz = blackbody_color(Ti)
-        xyz_colors.append(xyz)
-        name = '%g K' % (Ti)
-        color_names.append(name)
-    plots.xyz_patch_plot(xyz_colors, color_names, title, filename)
-
-
-def blackbody_color_vs_temperature_plot(T_list, title, filename):
-    '''Draw a color vs temperature plot for the given temperature range.'''
-    num_T = len(T_list)
-    rgb_list = numpy.empty((num_T, 3))
-    for i in range(0, num_T):
-        T_i = T_list[i]
-        xyz = blackbody_color(T_i)
-        rgb_list[i] = colormodels.rgb_from_xyz(xyz)
-    # note that b and g become negative for low T - MatPlotLib skips those on the semilog plot.
-    plots.color_vs_param_plot(
-        T_list,
-        rgb_list,
-        title,
-        filename,
-        plotfunc=pylab.semilogy,
-        tight=True,
-        xlabel=r'Temperature (K)',
-        ylabel=r'RGB Color')
-
-
-def blackbody_spectrum_plot(T_K):
-    '''Draw the spectrum of a blackbody at the given temperature.'''
-    spectrum = blackbody_spectrum(T_K)
-    title = 'Blackbody Spectrum - T %d K' % (int(T_K))
-    filename = 'BlackbodySpectrum-%dK' % (int(T_K))
-    plots.spectrum_plot(
-        spectrum,
-        title,
-        filename,
-        xlabel='Wavelength (nm)',
-        ylabel='Specific Intensity')
-    # ylabel = 'Intensity ($W/m^2$)')   # with LaTex symbols, the axis text gets too big...
-
-# Create sample figures
-
-
-def figures():
-    '''Create some blackbody plots.'''
-    # patch plots
-    T_list_0 = plots.log_interpolate(1200.0, 20000.0, 48)
-    T_list_hot = plots.log_interpolate(10000.0, 40000.0, 24)
-    T_list_cool = plots.log_interpolate(950.0,  1200.0, 24)
-    blackbody_patch_plot(T_list_0,    'Blackbody Colors', 'Blackbody-Patch')
-    blackbody_patch_plot(
-        T_list_hot,  'Hot Blackbody Colors', 'Blackbody-HotPatch')
-    blackbody_patch_plot(
-        T_list_cool, 'Cool Blackbody Colors', 'Blackbody-CoolPatch')
-
-    # color vs temperature
-    blackbody_color_vs_temperature_plot(
-        range(1200, 16000, 50),   'Blackbody Colors',      'Blackbody-Colors')
-    blackbody_color_vs_temperature_plot(
-        range(10000, 40000, 100), 'Hot Blackbody Colors',  'Blackbody-HotColors')
-    blackbody_color_vs_temperature_plot(
-        range(950, 1200, 1),      'Cool Blackbody Colors', 'Blackbody-CoolColors')
-
-    # spectrum of specific temperatures
-    blackbody_spectrum_plot(2000.0)
-    blackbody_spectrum_plot(3000.0)  # Proxima Centauri
-    blackbody_spectrum_plot(SUN_TEMPERATURE)  # Sun
-    blackbody_spectrum_plot(11000.0)  # Rigel
+# Note: the upstream colorpy library this file is ported from also included
+# a "Figures" section here (blackbody_patch_plot/blackbody_color_vs_temperature_plot/
+# blackbody_spectrum_plot/figures()) for drawing matplotlib debug plots. It
+# referenced an undefined `plots` helper module and `pylab`, neither of
+# which exist anywhere in this repo - every call would have raised
+# NameError immediately - and nothing in DataPrepTulips3D's real pipeline
+# ever called it (confirmed via grep). Removed as dead, already-broken
+# scaffolding rather than fixed, since no plotting entry point is needed
+# here; re-add properly (with real imports) if blackbody-curve plots are
+# ever wanted again.
     blackbody_spectrum_plot(15000.0)

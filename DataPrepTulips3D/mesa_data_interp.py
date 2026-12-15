@@ -415,8 +415,8 @@ def load_from_pickle(filepath):
     return data_dict
 
 def save(data_dict, directory, filename_base):
-    save_to_pickle(data_dict, directory, filename_base)
-    save_to_texture(d, directory, filename_base)
+    save_to_pickle(data_dict, os.path.join(directory, filename_base))
+    save_to_texture(data_dict, directory)
 
 
 
@@ -670,6 +670,45 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
         _data_t.update({"omega_orb": omega_orb})
         print("  Added omega_orb (instantaneous orbital angular velocity, rad/s)")
 
+    # Whether a "companion" implied by MESA's own binary history columns is
+    # actually close enough to ever matter - a run can carry
+    # star_1_mass/star_2_mass/binary_separation/point_mass_index columns
+    # purely because it was built on MESA binary-module boilerplate (copying
+    # a binary work directory as a convenient template) while really being
+    # evolved as an effectively single star, with the "companion" parked at
+    # an astronomically irrelevant distance (e.g.
+    # MESA_data/production/example_models_rob_single: companion frozen at
+    # the SAME mass as star 1, separation ~2.5 MILLION Rsun the entire run -
+    # over 1000x this star's own closest-ever separation/radius ratio in a
+    # genuinely interacting run like example_models_rob_binary, which tops
+    # out at ~890x even at its narrowest). Require the separation to come
+    # within this many stellar radii at its closest point in the run before
+    # trusting any of the binary-specific detection below - otherwise a
+    # non-interacting placeholder companion gets rendered as a real (if
+    # zero-radius) second star in the web viewer.
+    MAX_NONINTERACTING_SEPARATION_TO_RADIUS_RATIO = 2000
+    _has_interacting_companion = True
+    # Only trust this ratio when we actually have a real radius to compare
+    # against - a run with no profile files falls back to history-zone
+    # data (loadMesaProfileFromHistoryZones) and can legitimately have
+    # R_star_from_grid_Rsun be all-zero if its history file also lacks
+    # log_R. Without that guard, dividing by the np.maximum(..., 1e-10)
+    # floor would make the ratio enormous for EVERY run missing radius
+    # data, silently mis-flagging even a genuinely close, interacting
+    # binary as "non-interacting" with no way to tell the two situations
+    # apart - safer to just skip the check (keep trusting the column-
+    # presence detection below, the pre-this-fix behavior) when we can't
+    # actually measure it.
+    if "binary_separation" in _data_t and np.max(R_star_from_grid_Rsun[0, :]) > 0:
+        _sep_to_radius = _data_t["binary_separation"] / np.maximum(R_star_from_grid_Rsun[0, :], 1e-10)
+        _min_sep_to_radius = float(np.min(_sep_to_radius))
+        if _min_sep_to_radius > MAX_NONINTERACTING_SEPARATION_TO_RADIUS_RATIO:
+            _has_interacting_companion = False
+            print(f"  ! binary_separation never comes within "
+                  f"{MAX_NONINTERACTING_SEPARATION_TO_RADIUS_RATIO}x this star's own radius "
+                  f"(closest: {_min_sep_to_radius:.0f}x) - treating as a non-interacting/absent "
+                  f"companion, not a real binary")
+
     # Roche lobe geometry (physically-accurate equipotential surface, not
     # just the Eggleton-formula scalar MESA already gives us in rl_1/rl_2) -
     # only possible/meaningful for a binary with both masses and the orbital
@@ -681,7 +720,7 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     # up in _data_t above regardless of which star this is.
     data_rochelobe_shape_1 = None
     data_rochelobe_shape_2 = None
-    if all(k in _data_t for k in ("star_1_mass", "star_2_mass", "binary_separation", "r1")):
+    if _has_interacting_companion and all(k in _data_t for k in ("star_1_mass", "star_2_mass", "binary_separation", "r1")):
         m1 = _data_t["star_1_mass"]
         m2 = _data_t["star_2_mass"]
         sep = _data_t["binary_separation"]  # Rsun
@@ -936,7 +975,7 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     # per-frame array) - see blender_keys_prep.py's own point_mass_index
     # doc comment for why.
     point_mass_star = 0
-    if "point_mass_index" in m.hist.keys():
+    if _has_interacting_companion and "point_mass_index" in m.hist.keys():
         _pmi_values = np.unique(m.hist.point_mass_index)
         if len(_pmi_values) > 1:
             print(f"  ! point_mass_index is NOT constant over this run ({_pmi_values}) - "
@@ -1314,7 +1353,12 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
     # We will sum away the different chemical profile labels. So we need an array that has indices 
     # abundances_cummulative[chem.prof., time index, radial index].
     abundances_cummulative = np.zeros(chem_array.shape)#(_chem_data.shape[1], _chem_data.shape[2]))
-    # We need to know the number of theta indices
+    # We need to know the number of theta indices. Used to be threaded
+    # through as a real parameter (see the commented-out reference below),
+    # hardcoded to 50 since - matches n_theta_rochelobe/n_phi_rochelobe's
+    # own role elsewhere in this module; promote back to a convertMesaData
+    # kwarg if a caller ever needs a different chemical-pie theta
+    # resolution than 50.
     nr_Th = 50#ob[key.nr_theta_points]
     # Iterate over the time indices
     for t in range(chem_array.shape[1]):
@@ -1340,9 +1384,12 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
     # of the star pie
     chem_abun_id = np.zeros((abundances_cummulative.shape[1], abundances_cummulative.shape[2], nr_Th))
     for t in range(chem_array.shape[1]):
+        # Only depends on t, not on r_index/th_index - hoisted out of both
+        # inner loops (was re-sliced r_resolution*nr_Th times per t for no
+        # reason, pure performance, same values every time).
+        v = abundances_cummulative[:, t, :]
         for r_index in range(chem_array.shape[2]):
             for th_index in range(nr_Th):
-                v = abundances_cummulative[:, t, :]
                 # r_index = mesh.attributes['vert_col_radial_index'].data[vert_i_mesh].value
                 # th_index = mesh.attributes['vert_col_th_index'].data[vert_i_mesh].value
                 chem_abun_id[t, r_index, th_index] = np.searchsorted(v[:, r_index], th_index)
@@ -1561,7 +1608,7 @@ def rescale_time(indices, m, time_scale_type="model_number"):
         New list of indices that reflect the rescaling in time.
     """
 
-    def find_closest(ary, value):
+    def find_closest(value, ary):
         return int(np.abs(ary - value).argmin())
 
     age = m.hist.star_age

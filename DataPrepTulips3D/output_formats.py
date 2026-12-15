@@ -60,11 +60,20 @@ def set_color_map_chem_abun(array):
             (0.5294117647058824, 0.027450980392156862, 0.6509803921568628, 1.0), (0.7294117647058823, 0.2, 0.5333333333333333, 1.0), (0.8705882352941177, 0.3803921568627451, 0.39215686274509803, 1.0), \
             (0.9019607843137255, 0.4235294117647059, 0.3607843137254902, 1.0), (0.9294117647058824, 0.4745098039215686, 0.3254901960784314, 1.0), (0.996078431372549, 0.7176470588235294, 0.17647058823529413, 1.0)]
 
+    n_colors = len(CMAP_RGBA)
     colored_array = np.zeros((*array.shape,4))
     for r in range(array.shape[0]):
         for th in range(array.shape[1]):
-            colored_array[r, th, :] = CMAP_RGBA[int(array[r, th])]#np.array([CMAP_RGBA[array[r, th]] for r, th in np.ndindex(a.shape)])
-    
+            idx = int(array[r, th])
+            # Plain Python list indexing silently wraps a negative idx to the
+            # END of the palette instead of raising - an "unset"/-1 sentinel
+            # anywhere upstream would otherwise produce a wrong color with no
+            # error at all. idx >= n_colors would already raise IndexError on
+            # its own, which is fine (loud failure, not silent).
+            if idx < 0 or idx >= n_colors:
+                raise ValueError(f"chem_abun species index {idx} out of range for {n_colors}-color palette at (r={r}, th={th})")
+            colored_array[r, th, :] = CMAP_RGBA[idx]
+
     return colored_array
 
 def set_color_map_tulips(array, cmap_name='viridis', vmin=-10, vmax=10):

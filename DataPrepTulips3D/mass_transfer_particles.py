@@ -223,7 +223,13 @@ def integrate_particles(x0, y0, z0, vx0, vy0, vz0, q, dt=0.01, n_steps=2000,
         alive_until[just_died] = step
         alive = alive & ~just_died
 
-        traj[:, step, :] = np.where(alive[:, None], pos, traj[:, step - 1, :])
+        # A particle that just died THIS step still needs its real, current
+        # `pos` recorded here (the position where it actually reached the
+        # capture/fallback/escape condition) - `alive` alone would miss it,
+        # since it's already been cleared above, and freeze it one step
+        # short of the surface/boundary it died at instead.
+        record_pos = alive | just_died
+        traj[:, step, :] = np.where(record_pos[:, None], pos, traj[:, step - 1, :])
 
         if not alive.any():
             traj[:, step + 1:, :] = traj[:, step:step + 1, :]

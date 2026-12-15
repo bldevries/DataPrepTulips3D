@@ -48,6 +48,19 @@ def _as_f32(arr):
     return np.ascontiguousarray(arr, dtype=np.float32)
 
 
+def _make_array_writer(arrays, buf):
+    """Returns an add_array(name, arr) closure that appends `arr` (as
+    float32) to `buf` and records its offset/length/shape into `arrays` -
+    shared by export_for_web_dict() and export_for_web_combined(), which
+    otherwise each defined this identically."""
+    def add_array(name, arr):
+        a = _as_f32(arr)
+        offset = len(buf)
+        buf.extend(a.tobytes())
+        arrays[name] = {"dtype": "float32", "shape": list(a.shape), "offset": offset, "length": a.nbytes}
+    return add_array
+
+
 def _collect_leaf(d, prefix, add_array):
     """Builds the per-(time_scale_type[, star]) manifest dict for `d`,
     writing its arrays via add_array(name, arr) with `prefix.` prepended
@@ -167,12 +180,7 @@ def export_for_web_dict(d, out_path):
     time_scale_type, single-star .tulips3dweb bundle (format_version 1)."""
     arrays = {}  # name -> {dtype, shape, offset, length}
     buf = bytearray()
-
-    def add_array(name, arr):
-        a = _as_f32(arr)
-        offset = len(buf)
-        buf.extend(a.tobytes())
-        arrays[name] = {"dtype": "float32", "shape": list(a.shape), "offset": offset, "length": a.nbytes}
+    add_array = _make_array_writer(arrays, buf)
 
     manifest = _collect_leaf(d, "", add_array)
     manifest["format_version"] = FORMAT_VERSION
@@ -195,12 +203,7 @@ def export_for_web_combined(variants, out_path, is_binary=False):
     """
     arrays = {}
     buf = bytearray()
-
-    def add_array(name, arr):
-        a = _as_f32(arr)
-        offset = len(buf)
-        buf.extend(a.tobytes())
-        arrays[name] = {"dtype": "float32", "shape": list(a.shape), "offset": offset, "length": a.nbytes}
+    add_array = _make_array_writer(arrays, buf)
 
     time_scale_types = list(variants.keys())
     manifest = {
@@ -244,3 +247,148 @@ def combine_from_prepped_dirs(variant_dirs, out_path, is_binary=False, pickle_fi
             variants[ts] = load_from_pickle(os.path.join(d_or_dirs, pickle_filename))
 
     return export_for_web_combined(variants, out_path, is_binary=is_binary)
+
+
+def prepare_web_bundle(mesa_LOGS_directory, t_resolution, r_resolution, save_to_dir,
+                        filename_history=None,
+                        time_scale_types=("log_to_end", "linear", "model_number"),
+                        out_filename=None,
+                        r_grid_name="mass", profiles=None,
+                        n_theta_rochelobe=128, n_phi_rochelobe=24,
+                        n_x_potential=64, n_y_potential=64, potential_softening=0.1,
+                        extra_metadata=None,
+                        export_individual_web_bundles=False,
+                        pickle_filename="MESA_data_dict.pkl"):
+    """One-call, run-everything-then-combine convenience wrapper around
+    convertMesaData() + export_for_web_combined() (Ben: "you run it
+    several times for different time scales and stars and then combine
+    it. I want another function that always runs all three time scale
+    options and if it is a binary it always does both stars ... by
+    default combines all these into a combined .tulips3dweb file ... so
+    the user can just run this one function and have all time scales and
+    both stars (if present) in the tulips3dweb file combined and ready to
+    go") - replaces the hand-rolled double loop (over time_scale_type,
+    then star) every dataset in tutorials/example_scripts.py otherwise
+    repeats near-verbatim.
+
+    `mesa_LOGS_directory`: a single LOGS directory path for a single star,
+    or {1: star1_LOGS_dir, 2: star2_LOGS_dir} for a binary - which shape
+    you pass is itself what decides is_binary (mirroring convertMesaData's
+    own binary_nr convention), so there's no separate is_binary flag that
+    could end up out of sync with it. For a binary with a MESA point-mass
+    companion (no real stellar model/LOGS for the other star at all - see
+    mesa_data_interp.py's own point_mass_index auto-detection), a
+    single-key dict ({1: star1_LOGS_dir}, or {1: star1_LOGS_dir, 2: None})
+    is also accepted and treated exactly like passing that one path
+    directly - lets you use the same dict-shaped call as a real two-star
+    binary even though there's only one real LOGS directory to give it.
+
+    `filename_history`: matching shape - a single filename (or None, same
+    as convertMesaData's own default) for a single star, or
+    {1: hist1_filename, 2: hist2_filename} for a binary.
+
+    `save_to_dir`: everything this call writes goes under here - one
+    t{t_resolution}_{time_scale_type}[/star{nr}] subdirectory per
+    convertMesaData() call (exactly mirroring tutorials/example_scripts.py's
+    own existing layout), plus the final combined bundle itself (default
+    name "MESA_data_dict_t{t_resolution}.tulips3dweb", same convention
+    export_for_web_combined()'s own callers already use).
+
+    `export_individual_web_bundles`: convertMesaData() always also writes
+    its own per-variant, single-time_scale_type, format_version-1 bundle
+    as a side effect (see its own export_web_bundle kwarg) - redundant
+    clutter once this function is also writing the one combined bundle
+    covering everything, so it's off by default here; pass True to keep
+    those too.
+
+    Every other keyword is passed straight through to each convertMesaData()
+    call, identically for every (time_scale_type, star) combination - see
+    convertMesaData's own docstring/signature for what they do.
+
+    Returns the written combined bundle's path.
+    """
+    from .mesa_data_interp import convertMesaData  # local import: avoids a circular import with mesa_data_interp, which imports this module
+
+    is_binary = isinstance(mesa_LOGS_directory, dict)
+    # Which star number (1 or 2) the single real star actually is, for the
+    # convertMesaData() call in the non-binary branch below - 1 for an
+    # ordinary single star (a plain string mesa_LOGS_directory never says
+    # otherwise), or whichever key a single-key binary dict named (see the
+    # point-mass-companion collapse below) - e.g. {2: logs_dir} shouldn't
+    # silently get tagged binary_nr=1.
+    single_star_binary_nr = 1
+    if is_binary:
+        present = {nr: p for nr, p in mesa_LOGS_directory.items() if p}
+        assert present and set(present.keys()) <= {1, 2}, \
+            f"binary mesa_LOGS_directory must have 1 or 2 keys from {{1, 2}}, got {sorted(mesa_LOGS_directory.keys())}"
+        assert filename_history is None or isinstance(filename_history, dict), \
+            f"binary filename_history must be a {{1: ..., 2: ...}} dict (or None) to match a dict mesa_LOGS_directory, got {type(filename_history).__name__}"
+        if len(present) == 1:
+            # Only one real star's LOGS - a binary with a MESA point-mass
+            # companion (e.g. production/example_models_rob_binary: no
+            # LOGS2 at all, since star 2 has no real stellar model of its
+            # own - see mesa_data_interp.py's own point_mass_index auto-
+            # detection, which reads this straight off star 1's own
+            # history.data with no extra argument needed). Still natural
+            # to reach for the same {1: ..., 2: ...}-shaped call as a real
+            # two-star binary here (e.g. {1: star1_LOGS_dir} or
+            # {1: star1_LOGS_dir, 2: None}) even though there's nothing to
+            # process for the other star - collapses to exactly the plain
+            # single-star path below (is_binary=False, no binary_nr,
+            # matching how convertMesaData itself is called for this
+            # case).
+            single_star_binary_nr, mesa_LOGS_directory = next(iter(present.items()))
+            if isinstance(filename_history, dict):
+                filename_history = filename_history.get(single_star_binary_nr)
+            is_binary = False
+    if profiles is None:
+        profiles = []
+
+    if out_filename is None:
+        out_filename = f"MESA_data_dict_t{t_resolution}.tulips3dweb"
+    out_path = os.path.join(save_to_dir, out_filename)
+
+    def _convert_one(logs_dir, hist, out_dir, time_scale_type, binary_nr):
+        os.makedirs(out_dir, exist_ok=True)
+        return convertMesaData(
+            mesa_LOGS_directory=logs_dir,
+            t_resolution=t_resolution,
+            r_resolution=r_resolution,
+            save_to_dir=out_dir,
+            pickle_filename=pickle_filename,
+            time_scale_type=time_scale_type,
+            filename_history=hist,
+            profiles=profiles,
+            r_grid_name=r_grid_name,
+            is_binary=is_binary,
+            binary_nr=binary_nr,
+            n_theta_rochelobe=n_theta_rochelobe, n_phi_rochelobe=n_phi_rochelobe,
+            n_x_potential=n_x_potential, n_y_potential=n_y_potential,
+            potential_softening=potential_softening,
+            export_web_bundle=export_individual_web_bundles,
+            extra_metadata=extra_metadata,
+        )
+
+    variants = {}
+    for time_scale_type in time_scale_types:
+        if is_binary:
+            variants[time_scale_type] = {
+                nr: _convert_one(
+                    mesa_LOGS_directory[nr],
+                    (filename_history or {}).get(nr),
+                    os.path.join(save_to_dir, f"t{t_resolution}_{time_scale_type}", f"star{nr}"),
+                    time_scale_type, nr,
+                )
+                for nr in (1, 2)
+            }
+        else:
+            variants[time_scale_type] = _convert_one(
+                mesa_LOGS_directory, filename_history,
+                os.path.join(save_to_dir, f"t{t_resolution}_{time_scale_type}"),
+                time_scale_type, single_star_binary_nr,
+            )
+
+    export_for_web_combined(variants, out_path, is_binary=is_binary)
+    print(f"prepare_web_bundle: wrote {out_path} (is_binary={is_binary}, "
+          f"time_scale_types={list(time_scale_types)})")
+    return out_path
