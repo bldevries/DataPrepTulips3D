@@ -118,6 +118,15 @@ def _collect_leaf(d, prefix, add_array):
     if manifest["has_radial_remap"]:
         add_array(pname("data_radial_remap_rsun"), d["data_radial_remap_rsun"])  # (t, r)
 
+    # Which of the two MESA mixing_type integer-code numberings (they
+    # differ either side of MESA release r15140 - see
+    # DataPrepTulips3D.mixing_types) this run's own "mixing_type" profile
+    # column, if present, uses. Defaults to "post_r15140" for any pickle
+    # that predates this key (every run this project has actually shipped
+    # via the web app so far is post_r15140 anyway - see
+    # mesa_data_interp.py's loadMesaData for the per-run detection).
+    manifest["mixing_type_table"] = d.get("mixing_type_table", "post_r15140")
+
     # --- every data_t scalar-per-frame field, generically ---
     data_t_keys = []
     for k, arr in d[key.data_t].items():

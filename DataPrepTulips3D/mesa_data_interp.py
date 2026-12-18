@@ -17,6 +17,7 @@ from . import roche_lobe
 from . import mass_transfer_particles
 from . import core_burning
 from . import web_export
+from . import mixing_types
 
 # import Data1D.Data1D
 from DataPrepTulips3D.output_formats import *
@@ -517,12 +518,11 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
         # "mixing_type" (Ben: "the MESA data also contains mixing data
         # (convection, overshooting, etc.) ... add a profile view ... that
         # shows the different mixings in the model") - MESA's own
-        # dominant-mixing-process-per-zone column, an integer code (see
-        # const/public/const_def.f90: 0=no_mixing, 1=convective_mixing,
-        # 2=overshoot_mixing, 3=semiconvective_mixing, 4=thermohaline_mixing,
-        # 5=rotation_mixing, 6=rayleigh_taylor_mixing, 7=minimum_mixing,
-        # 8=anonymous_mixing, 9=leftover_convective_mixing,
-        # 10=phase_separation_mixing - numbering fixed since MESA r15140).
+        # dominant-mixing-process-per-zone column, an integer code. Which
+        # integer means what CHANGED at MESA release r15140 (see
+        # mixing_types.py for both full tables and the per-run version
+        # detection that picks the right one - this docstring no longer
+        # lists the mapping directly since it's not one fixed mapping).
         # Categorical, like the chemical-species IDs below (NOT a
         # continuous physical quantity) - loadMesaProfile special-cases
         # its own radial resampling to nearest-neighbour for this column,
@@ -543,6 +543,14 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
 
     # Load the mesa history data
     m.loadHistory(filename_in = f)
+
+    # Which of the two MESA mixing_type integer-code numberings (they
+    # differ either side of MESA release r15140 - see mixing_types.py)
+    # this run's own "mixing_type" column (if requested) uses - decided
+    # once per run, from the version_number MESA itself stamps into
+    # history.data's header, since a run's MESA version doesn't change
+    # mid-run.
+    mixing_type_table = mixing_types.table_for_version_number(m.hist.head["version_number"])
 
     _age_indices = np.round(np.linspace(0, len(m.hist.star_age) - 1, t_resolution)).astype(int)
     _age_indices = rescale_time(_age_indices, m, time_scale_type=time_scale_type)
@@ -570,7 +578,7 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
     has_profile_files = _has_profile_series(mesa_LOGS_directory)
     if has_profile_files:
         print("Loading Profiles")
-        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles \
+        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles, radial_remap_rsun \
                                              = loadMesaProfile(m , mesa_LOGS_directory, \
                                                         r_resolution = r_resolution,\
                                                         profile_names=profiles, \
@@ -581,7 +589,7 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
               "time-resolved profile data. Falling back to history-file zone data "
               "(burn/mixing regions) for whichever requested profile quantities are "
               "derivable that way.")
-        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles \
+        data_array_prof, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profiles, radial_remap_rsun \
                                              = loadMesaProfileFromHistoryZones(m, \
                                                         r_resolution = r_resolution,\
                                                         age_indices = _age_indices, \
@@ -1007,6 +1015,20 @@ def loadMesaData(mesa_LOGS_directory, t_resolution, r_resolution,\
             key.data_r_max_Rsun: R_star_from_grid_Rsun,\
             key.data_t: _data_t\
             }
+    if radial_remap_rsun is not None:
+        # See loadMesaProfile's own comment - the true (non-uniform)
+        # physical radius in Rsun at each (time, r-index) grid point,
+        # since the grid itself is uniform in r_grid_name's coordinate
+        # (e.g. enclosed mass), not radius. web_export.py keys this off
+        # the raw "data_radial_remap_rsun" dict key directly (not a
+        # blender_keys_prep.py key constant), matching what
+        # TULIPS-3D-WEB's profileView.js/radialScale.js already read.
+        result["data_radial_remap_rsun"] = radial_remap_rsun
+    # See mixing_types.py - which of the two MESA mixing_type int->name
+    # tables this run's own "mixing_type" column (if present) uses. Raw
+    # string key (not a blender_keys_prep.py constant), matching
+    # "data_radial_remap_rsun" above - web_export.py reads it the same way.
+    result["mixing_type_table"] = mixing_type_table
     if data_rochelobe_shape_1 is not None:
         result.update({
             key.data_rochelobe_shape_1: data_rochelobe_shape_1,
@@ -1221,7 +1243,15 @@ def loadMesaProfileFromHistoryZones(m, r_resolution, age_indices, profile_names)
     chem_array = np.zeros((0, n_t, r_resolution))
     chem_abun_id = np.zeros((n_t, r_resolution, 0))
 
-    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names
+    # There's no per-zone Rsun info in the burn/mix history columns at
+    # all (see this function's own docstring) - no real radial remap is
+    # derivable here, so the web/addon viewers keep using their existing
+    # uniform-spacing fallback for this run (the "mass" row above already
+    # makes Enclosed Mass mode correct; Physical Radius mode stays an
+    # approximation for runs with no real profile files).
+    radial_remap_rsun = None
+
+    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names, radial_remap_rsun
 
 
 def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
@@ -1315,6 +1345,44 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
             R_star_from_grid_Rsun[i_prof_name,i] = _R_max_Rsun
             data_array[i_prof_name,i,:] = _prop
 
+    # The true (non-uniform) physical radius in Rsun at each (time,
+    # r-index) grid point - needed because the grid above is built
+    # uniform in r_grid_name's own coordinate (e.g. "mass"/enclosed mass
+    # by default), NOT uniform in radius. Burning/mixing/composition are
+    # all heavily concentrated in a small MASS fraction that is an even
+    # smaller RADIUS fraction (most of a star's mass sits in its dense
+    # core), so without this remap the web/addon viewers' "Physical
+    # Radius (Rsun)" mode plots this profile data as if grid index i
+    # were at a uniformly-spaced radius i/(r_resolution-1)*R_max, which
+    # smears core-concentrated quantities out over far more of the
+    # apparent radius than they actually occupy (Ben: "the webapp shows
+    # the nuclear burning the same way as for enclosed mass ... it is
+    # not enclosed so close to the core" - confirmed by comparing against
+    # the raw profile's own eps_nuc-vs-radius, which is concentrated
+    # within less than 0.3% of the star's radius). Computed once per time
+    # index here (independent of which profile_names were requested -
+    # same r_grid_name/logR columns every pname's own loop iteration
+    # above reads), normalized per-frame to max==1.0 at the outer
+    # boundary - the convention TULIPS-3D-WEB's profileView.js already
+    # expects (see export_for_web.py's own data_radial_remap_rsun
+    # comment).
+    radial_remap_rsun = np.zeros((len(age_indices), r_resolution))
+    for i, t in enumerate(age_indices):
+        prof = find_profile(m, mesa_LOGS_directory, time_ind=t)
+        _r = prof.data[r_grid_name][:]
+        _r_Rsun = 10**prof.data["logR"][:]
+        if _r[0] > _r[-1]:
+            _r = np.flip(_r)
+            _r_Rsun = np.flip(_r_Rsun)
+        if _r[0] != 0.:
+            _r = np.concatenate([[0.], _r])
+            _r_Rsun = np.concatenate([[0.], _r_Rsun])
+        _new_r = np.linspace(min(_r), max(_r), num=r_resolution)
+        f = interp1d(_r, _r_Rsun, bounds_error=False, fill_value=np.nan)
+        _r_Rsun_grid = f(_new_r)
+        _max = np.nanmax(_r_Rsun_grid)
+        radial_remap_rsun[i, :] = _r_Rsun_grid / _max if _max > 0 else 0.
+
     # DOING THE CHEM
     print("Working on Chem. abundance data")
 
@@ -1397,7 +1465,7 @@ def loadMesaProfile(m, mesa_LOGS_directory, profile_names, \
                 # list_color.append(vert_color)
         # abundances_cummulative
 
-    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names
+    return data_array, chem_array, R_star_from_grid, R_star_from_grid_Rsun, elem_list, chem_abun_id, profile_names, radial_remap_rsun
 
 
 

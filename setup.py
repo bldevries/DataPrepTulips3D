@@ -32,6 +32,9 @@ setup(
             "mesaPlot>=2.0.11",
             "openexr_numpy>=0.0.8",
         ], # add any additional packages that
+        extras_require={
+            "test": ["pytest"],  # see tests/ - `pip install -e .[test]` then `pytest tests/`
+        },
         license = " GPL-3.0",
         # needs to be installed along with your package. Eg: 'caer'
         url= "https://github.com/bldevries/tulips3D",
